@@ -35,6 +35,70 @@ library(terra)
 library(parallel)
 library(arrow)
 
+# Model roles are explicit input assignments, never inferred from RDS filenames.
+validate_biomass_base_model <- function(model, role) {
+  if (!inherits(model, 'lm') || inherits(model, 'glm'))
+    stop(role, ': expected an OLS lm model')
+  # Check stored fit fields before vcov()/summary(), which themselves use them.
+  response <- model$model[['sqrt(AGBD)']]
+  fitted <- model$fitted.values
+  if (is.null(response) || !length(response) || length(response) != length(fitted) ||
+      any(!is.finite(response)) || any(!is.finite(fitted)) || mean(fitted^2) <= 0)
+    stop(role, ': model must retain its sqrt(AGBD) reference and original fitted values')
+  beta <- coef(model)
+  covariance <- vcov(model)
+  if (!length(beta) || is.null(names(beta)) || anyDuplicated(names(beta)) ||
+      any(!is.finite(beta)) || any(!is.finite(covariance)))
+    stop(role, ': coefficients and covariance must be named, finite and non-aliased')
+  if (!identical(rownames(covariance), names(beta)) ||
+      !identical(colnames(covariance), names(beta)) ||
+      !isSymmetric(covariance, tol=1e-10))
+    stop(role, ': covariance does not match the coefficient order')
+  if (!is.finite(summary(model)$sigma)) stop(role, ': invalid original residual variance')
+  invisible(model)
+}
+
+read_biomass_model_source <- function(source, role) {
+  if (!is.character(source) || length(source) != 1L || is.na(source) || !nzchar(source))
+    stop('Provide one model URL or local RDS path for ', role)
+  if (grepl('^https?://', source, ignore.case=TRUE)) {
+    local_path <- tempfile(pattern=paste0('biomass_', role, '_'), fileext='.rds')
+    on.exit(unlink(local_path), add=TRUE)
+    status <- utils::download.file(source, local_path, mode='wb', quiet=TRUE,
+                                  method='libcurl')
+    if (status != 0L) stop('Failed to download ', role, ' model')
+  } else if (startsWith(source, 's3://')) {
+    # s3fs is already in the boreal environment. Use its normal AWS credential
+    # chain, without adding an R dependency or implementing credential handling.
+    python <- Sys.which('python')
+    if (!nzchar(python)) stop('Reading S3 model URLs requires Python with s3fs')
+    local_path <- tempfile(pattern=paste0('biomass_', role, '_'), fileext='.rds')
+    on.exit(unlink(local_path), add=TRUE)
+    code <- paste('import sys, s3fs;',
+                  's3fs.S3FileSystem().get_file(sys.argv[1], sys.argv[2])')
+    status <- system2(python, c('-c', shQuote(code), shQuote(source), shQuote(local_path)))
+    if (status != 0L) stop('Failed to download ', role, ' model using Python/s3fs')
+  } else {
+    if (grepl('^[[:alpha:]][[:alnum:]+.-]*://', source))
+      stop('Unsupported model URL scheme; use HTTPS, HTTP, S3 or a local RDS path')
+    local_path <- path.expand(source)
+  }
+  if (!file.exists(local_path) || dir.exists(local_path))
+    stop(role, ': model file does not exist')
+  checksum <- unname(tools::md5sum(local_path))
+  model <- readRDS(local_path)
+  validate_biomass_base_model(model, role)
+  list(model=model, source=data.frame(role=role, source=source, file_md5=checksum,
+                                      stringsAsFactors=FALSE))
+}
+
+read_biomass_base_models <- function(dbt_model_url, ent_model_url, world_model_url) {
+  sources <- list(DBT=dbt_model_url, ENT=ent_model_url, WORLD=world_model_url)
+  loaded <- lapply(names(sources), function(role) read_biomass_model_source(sources[[role]], role))
+  list(models=setNames(lapply(loaded, `[[`, 'model'), names(sources)),
+       sources=do.call(rbind, lapply(loaded, `[[`, 'source')))
+}
+
 get_height_column_names <- function(in_data){
   return(
     names(in_data)[grep('^RH_[0-9]{2}$', names(in_data))]
