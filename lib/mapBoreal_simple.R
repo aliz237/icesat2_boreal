@@ -99,6 +99,99 @@ read_biomass_base_models <- function(dbt_model_url, ent_model_url, world_model_u
        sources=do.call(rbind, lapply(loaded, `[[`, 'source')))
 }
 
+prepare_biomass_coefficient_draws <- function(base_models, n_iters, coefficient_seed=27183L) {
+  if (length(n_iters) != 1L || !is.finite(n_iters) || n_iters < 1 ||
+      n_iters != floor(n_iters) || n_iters > .Machine$integer.max)
+    stop('n_iters must be a positive integer')
+  if (length(coefficient_seed) != 1L || !is.finite(coefficient_seed) ||
+      coefficient_seed < 0 || coefficient_seed != floor(coefficient_seed) ||
+      coefficient_seed > .Machine$integer.max)
+    stop('coefficient_seed must be an integer in [0, .Machine$integer.max]')
+  roles <- c('DBT', 'ENT', 'WORLD')
+  if (!setequal(names(base_models$models), roles) || length(base_models$models) != 3L)
+    stop('Exactly three explicitly assigned models are required: DBT, ENT, WORLD')
+  for (role in roles) validate_biomass_base_model(base_models$models[[role]], role)
+
+  # Coefficient uncertainty has its own RNG streams. Preserve the caller's
+  # sampling/RF stream, even on error or when no seed existed before this call.
+  had_seed <- exists('.Random.seed', envir=.GlobalEnv, inherits=FALSE)
+  old_seed <- if (had_seed) get('.Random.seed', envir=.GlobalEnv) else NULL
+  old_kind <- RNGkind()
+  # Base R cannot save/restore the cached Box-Muller normal variate.
+  if (identical(old_kind[2], 'Box-Muller'))
+    stop('Use normal.kind="Inversion" before generating biomass coefficients; Box-Muller state cannot be fully restored')
+  on.exit({
+    do.call(RNGkind, as.list(old_kind))
+    if (had_seed) assign('.Random.seed', old_seed, envir=.GlobalEnv)
+    else if (exists('.Random.seed', envir=.GlobalEnv, inherits=FALSE))
+      rm('.Random.seed', envir=.GlobalEnv)
+  }, add=TRUE)
+  set.seed(as.integer(coefficient_seed), kind="L'Ecuyer-CMRG",
+           normal.kind='Inversion', sample.kind='Rejection')
+  role_seed <- get('.Random.seed', envir=.GlobalEnv)
+  draws <- setNames(vector('list', length(roles)), roles)
+  for (role in roles) {
+    original <- base_models$models[[role]]
+    beta <- coef(original)
+    covariance <- vcov(original)
+    coefficients <- matrix(NA_real_, nrow=n_iters, ncol=length(beta),
+                           dimnames=list(as.character(seq_len(n_iters)), names(beta)))
+    coefficients[1L, ] <- beta
+    iteration_seed <- role_seed
+    if (n_iters > 1L) {
+      for (iter in seq.int(2L, n_iters)) {
+        assign('.Random.seed', iteration_seed, envir=.GlobalEnv)
+        coefficients[iter, ] <- MASS::mvrnorm(n=1L, mu=beta, Sigma=covariance,
+                                             empirical=FALSE)
+        # Advance from the assigned seed, not the state left by mvrnorm(). Thus
+        # the coefficient count does not affect another iteration or role.
+        iteration_seed <- parallel::nextRNGSubStream(iteration_seed)
+      }
+    }
+    draws[[role]] <- coefficients
+    role_seed <- parallel::nextRNGStream(role_seed)
+  }
+  structure(list(base_models=base_models$models, coefficients=draws,
+                 sources=base_models$sources, n_iters=as.integer(n_iters),
+                 coefficient_seed=as.integer(coefficient_seed)),
+            class='boreal_biomass_draws')
+}
+
+biomass_model_for_iteration <- function(biomass_models, role, iter) {
+  if (!inherits(biomass_models, 'boreal_biomass_draws'))
+    stop('Expected base models with in-process coefficient draws')
+  if (length(role) != 1L || is.na(role) || !role %in% names(biomass_models$base_models))
+    stop('Unknown biomass model role')
+  if (length(iter) != 1L || !is.finite(iter) || iter != floor(iter) ||
+      iter < 1 || iter > biomass_models$n_iters)
+    stop('Biomass iteration is outside the prepared coefficient draws')
+  model <- biomass_models$base_models[[role]]
+  model$coefficients <- setNames(as.numeric(biomass_models$coefficients[[role]][iter, ]),
+                                  names(coef(model)))
+  # Deliberately retain original fitted.values and residuals: correction C and
+  # residual variance keep their existing meaning. Revisit separately if needed.
+  model
+}
+
+write_biomass_model_manifest <- function(biomass_models, output_path) {
+  manifest <- biomass_models$sources
+  manifest$coefficient_seed <- biomass_models$coefficient_seed
+  manifest$n_iters <- biomass_models$n_iters
+  manifest$iteration_1 <- 'original coefficients'
+  manifest$draw_scheme <- 'v1: DBT/ENT/WORLD CMRG streams; iterations >=2 use successive substreams'
+  manifest$rng_kind <- "L'Ecuyer-CMRG"
+  manifest$normal_kind <- 'Inversion'
+  manifest$sample_kind <- 'Rejection'
+  manifest$r_version <- as.character(getRversion())
+  manifest$mass_version <- as.character(utils::packageVersion('MASS'))
+  manifest$platform <- R.version$platform
+  manifest$lapack <- as.character(La_version())
+  manifest$correction_factor <- 'fixed from original fitted.values'
+  dir.create(dirname(output_path), recursive=TRUE, showWarnings=FALSE)
+  utils::write.csv(manifest, output_path, row.names=FALSE)
+  invisible(manifest)
+}
+
 get_height_column_names <- function(in_data){
   return(
     names(in_data)[grep('^RH_[0-9]{2}$', names(in_data))]
