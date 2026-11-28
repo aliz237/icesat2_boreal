@@ -114,14 +114,12 @@ prepare_biomass_coefficient_draws <- function(base_models, n_iters, coefficient_
     stop('Exactly three explicitly assigned models are required: DBT, ENT, WORLD')
   for (role in roles) validate_biomass_base_model(base_models$models[[role]], role)
 
-  # Coefficient uncertainty has its own RNG streams. Preserve the caller's
-  # sampling/RF stream, even on error or when no seed existed before this call.
+  # Use Inversion throughout this workflow. Then isolate coefficient draws
+  # from the sampling/RF stream, restoring that stream even on error.
   had_seed <- exists('.Random.seed', envir=.GlobalEnv, inherits=FALSE)
+  RNGkind(normal.kind='Inversion')
   old_seed <- if (had_seed) get('.Random.seed', envir=.GlobalEnv) else NULL
   old_kind <- RNGkind()
-  # Base R cannot save/restore the cached Box-Muller normal variate.
-  if (identical(old_kind[2], 'Box-Muller'))
-    stop('Use normal.kind="Inversion" before generating biomass coefficients; Box-Muller state cannot be fully restored')
   on.exit({
     do.call(RNGkind, as.list(old_kind))
     if (had_seed) assign('.Random.seed', old_seed, envir=.GlobalEnv)
@@ -1406,5 +1404,5 @@ for(arg in c('atl08_path', 'broad_path', 'topo_path', 'hls_path', 'lc_path',
   }
 }
 
-set.seed(27182)
+set.seed(27182, normal.kind='Inversion')
 do.call(mapBoreal, opt)
