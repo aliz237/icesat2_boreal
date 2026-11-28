@@ -17,7 +17,8 @@
 #### Subtiles are recombined and written to disc as cogs
 
 #### iii) Inputs
-####  - rds_models: list of ICESat-2 simulation-derived AGB model paths
+####  - dbt_model_url, ent_model_url, world_model_url: explicit base OLS model sources
+####  - coefficient_seed: shared cross-tile coefficient uncertainty seed
 ####  - stack: a combined raster stack of Landsat and Copernicus DEM data
 ####  - ice2_30_atl08: list containing the path to the data tables
 ####  - offset: offset applied in the model
@@ -219,9 +220,9 @@ set_model_id_for_AGB_prediction <- function(in_data, offset){
   return(
     in_data |>
       mutate(model_id = case_when(
-        segment_landcover %in% c(111, 113, 121, 123) ~ "m3", # needle leaf
-        segment_landcover %in% c(112, 114, 122, 124) ~ "m1", # broad leaf
-        TRUE ~ "m8"
+        segment_landcover %in% c(111, 113, 121, 123) ~ "ENT", # needle leaf
+        segment_landcover %in% c(112, 114, 122, 124) ~ "DBT", # broad leaf
+        TRUE ~ "WORLD"
       )
       )
   )
@@ -238,8 +239,7 @@ GEDI2AT08AGB<-function(biomass_models, df, iter=1, max_n=10000, sample=TRUE){
   n_models <- length(ids)
 
   for (i in ids){
-    model_id_iter <- paste0(i, '_', iter)
-    model_i <- biomass_models[[model_id_iter]]
+    model_i <- biomass_model_for_iteration(biomass_models, i, iter)
 
     # Predict AGB and SE
     df$AGB[df$model_id==i] <- predict(model_i, newdata=df[df$model_id==i,])
@@ -418,10 +418,11 @@ set_output_file_names <- function(predict_var, tile_num, year){
 
   fn_suffix <- c('.tif', '_overall.csv', '_north.csv', '_boreal.csv', '_boreal_eco.csv',
                  '_by_lc.csv', '_by_slope.csv','_by_ecoregion.csv', '_by_country.csv',
-                 '_model_stats.csv', '_ensemble_stats.csv', '_val.csv', '_train.parquet')
+                 '_model_stats.csv', '_ensemble_stats.csv', '_val.csv', '_train.parquet',
+                 '_biomass_models.csv')
   names <- c('map', 'overall', 'north', 'boreal', 'boreal_eco',
              'by_lc', 'by_slope', 'by_ecoregion', 'by_country',
-             'model_stats', 'ensemble_stats', 'validation', 'training')
+             'model_stats', 'ensemble_stats', 'validation', 'training', 'biomass_models')
 
   output_file_names <- paste0(out_fn_stem, fn_suffix)
   names(output_file_names) <- names
@@ -628,24 +629,6 @@ train_test_split_if_enough_data <- function(df, year, val_thresh, val_frac){
     train_data <- df
   }
   return(list(val_data=val_data, train_data=train_data))
-}
-
-read_randomized_biomass_models <- function(biomass_models_path, n){
-  base_dir <- dirname(biomass_models_path)
-  untar(biomass_models_path, exdir=base_dir)
-
-  models <- vector(mode='list', length = n*3)
-  model_ids <- c('m1', 'm3', 'm8')
-  names <- c()
-  for (model_id in model_ids){
-    names <- c(names, paste0(model_id, '_', 1:n))
-  }
-  names(models) <- names
-
-  for (model_name in names){
-    models[[model_name]] <- readRDS(file.path(base_dir, paste0(model_name, '.rds')))
-  }
-  return(models)
 }
 
 create_predict_function <- function(cores){
@@ -1139,7 +1122,9 @@ mapBoreal <- function(atl08_path,
                       boreal_vector_path,
                       ecoregions_path,
                       countries_path,
-                      biomass_models_path,
+                      dbt_model_url,
+                      ent_model_url,
+                      world_model_url,
                       year,
                       sar_path=NULL,
                       mask=TRUE,
@@ -1159,14 +1144,22 @@ mapBoreal <- function(atl08_path,
                       zero_short_veg_height=FALSE,
                       slope_thresh=15,
                       val_thresh=11000,
-                      val_frac=0.10
+                      val_frac=0.10,
+                      coefficient_seed=27183L
                       )
 {
   if(!predict_var %in% c('AGB', 'Ht')){
     stop('predict_var must be one of AGB or Ht, case sensetive')
   }
+  if (length(n_iters) != 1L || !is.finite(n_iters) || n_iters < 2 || n_iters != floor(n_iters))
+    stop('n_iters must be an integer >= 2 for ensemble standard deviations')
+  base_models <- read_biomass_base_models(dbt_model_url, ent_model_url, world_model_url)
+  biomass_models <- prepare_biomass_coefficient_draws(base_models, n_iters, coefficient_seed)
+  rm(base_models)
   tile_num = tail(unlist(strsplit(path_ext_remove(atl08_path), "_")), n=1)
   cat("Modelling and mapping boreal AGB tile: ", tile_num, "\n")
+  output_fns <- set_output_file_names(predict_var, tile_num, year)
+  write_biomass_model_manifest(biomass_models, output_fns[['biomass_models']])
 
   pred_vars <- parse_pred_vars(pred_vars, remove_sar=is.null(sar_path))
   print(pred_vars)
@@ -1186,8 +1179,6 @@ mapBoreal <- function(atl08_path,
   rm(boreal_poly)
   rm(ecoregions)
   rm(countries)
-  biomass_models <- read_randomized_biomass_models(biomass_models_path, n_iters)
-  output_fns <- set_output_file_names(predict_var, tile_num, year)
 
   all_data <- prepare_training_data(
     atl08_path, broad_path, expand_training, minDOY,
@@ -1293,9 +1284,21 @@ option_list <- list(
     help = "Path to the world admin boundary (at country level) vector file with a iso3_code attrbitute",
     ),
   make_option(
-    c("--biomass_models_path"), type = "character",
-    help = "Path to the tarbarr of biomass rds models",
-    ),
+    c("--dbt_model_url"), type = "character",
+    help = "Broadleaf base OLS model: local RDS path, HTTPS or S3 URL"
+  ),
+  make_option(
+    c("--ent_model_url"), type = "character",
+    help = "Needleleaf base OLS model: local RDS path, HTTPS or S3 URL"
+  ),
+  make_option(
+    c("--world_model_url"), type = "character",
+    help = "Fallback base OLS model: local RDS path, HTTPS or S3 URL"
+  ),
+  make_option(
+    c("--coefficient_seed"), type = "integer", default = 27183L,
+    help = "Shared RH-to-AGB coefficient seed; use the same value for every tile [default: %default]"
+  ),
   make_option(
     c("-y", "--year"), type = "character",
     help = "Year of the input HLS imagery"
@@ -1388,12 +1391,14 @@ opt <- parse_args(opt_parser)
 
 cat("Parsed arguments:\n")
 print(opt)
-if (!is.null(opt$help)) {
+if (isTRUE(opt$help)) {
   print_help(opt_parser)
+  quit(status=0)
 }
+opt$help <- NULL
 for(arg in c('atl08_path', 'broad_path', 'topo_path', 'hls_path', 'lc_path',
-             'boreal_vector_path', 'ecoregions_path', 'biomass_models_path',
-             'countries_path')){
+             'boreal_vector_path', 'ecoregions_path', 'dbt_model_url',
+             'ent_model_url', 'world_model_url', 'countries_path')){
   if (is.null(opt[[arg]])){
     # TODO: some of these args should actually be optional.
     stop(paste0("ERROR: --",arg, " is required."))
