@@ -126,30 +126,25 @@ prepare_biomass_coefficient_draws <- function(base_models, n_iters, coefficient_
     else if (exists('.Random.seed', envir=.GlobalEnv, inherits=FALSE))
       rm('.Random.seed', envir=.GlobalEnv)
   }, add=TRUE)
-  set.seed(as.integer(coefficient_seed), kind="L'Ecuyer-CMRG",
+  # One seed and one fixed draw order shared by every tile.
+  set.seed(as.integer(coefficient_seed), kind='Mersenne-Twister',
            normal.kind='Inversion', sample.kind='Rejection')
-  role_seed <- get('.Random.seed', envir=.GlobalEnv)
-  draws <- setNames(vector('list', length(roles)), roles)
-  for (role in roles) {
-    original <- base_models$models[[role]]
-    beta <- coef(original)
-    covariance <- vcov(original)
+  means <- lapply(base_models$models[roles], coef)
+  covariances <- lapply(base_models$models[roles], vcov)
+  draws <- lapply(means, function(beta) {
     coefficients <- matrix(NA_real_, nrow=n_iters, ncol=length(beta),
                            dimnames=list(as.character(seq_len(n_iters)), names(beta)))
     coefficients[1L, ] <- beta
-    iteration_seed <- role_seed
-    if (n_iters > 1L) {
-      for (iter in seq.int(2L, n_iters)) {
-        assign('.Random.seed', iteration_seed, envir=.GlobalEnv)
-        coefficients[iter, ] <- MASS::mvrnorm(n=1L, mu=beta, Sigma=covariance,
-                                             empirical=FALSE)
-        # Advance from the assigned seed, not the state left by mvrnorm(). Thus
-        # the coefficient count does not affect another iteration or role.
-        iteration_seed <- parallel::nextRNGSubStream(iteration_seed)
+    coefficients
+  })
+  # Iterations are outermost so increasing n_iters preserves all earlier draws.
+  if (n_iters > 1L) {
+    for (iter in seq.int(2L, n_iters)) {
+      for (role in roles) {
+        draws[[role]][iter, ] <- MASS::mvrnorm(n=1L, mu=means[[role]],
+                                               Sigma=covariances[[role]], empirical=FALSE)
       }
     }
-    draws[[role]] <- coefficients
-    role_seed <- parallel::nextRNGStream(role_seed)
   }
   structure(list(base_models=base_models$models, coefficients=draws,
                  sources=base_models$sources, n_iters=as.integer(n_iters),
@@ -178,8 +173,8 @@ write_biomass_model_manifest <- function(biomass_models, output_path) {
   manifest$coefficient_seed <- biomass_models$coefficient_seed
   manifest$n_iters <- biomass_models$n_iters
   manifest$iteration_1 <- 'original coefficients'
-  manifest$draw_scheme <- 'v1: DBT/ENT/WORLD CMRG streams; iterations >=2 use successive substreams'
-  manifest$rng_kind <- "L'Ecuyer-CMRG"
+  manifest$draw_scheme <- 'v2: single seed; iterations >=2 outermost, DBT/ENT/WORLD innermost'
+  manifest$rng_kind <- 'Mersenne-Twister'
   manifest$normal_kind <- 'Inversion'
   manifest$sample_kind <- 'Rejection'
   manifest$r_version <- as.character(getRversion())
