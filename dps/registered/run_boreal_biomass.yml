@@ -1,6 +1,6 @@
-algorithm_description: Map aboveground biomass final output
+algorithm_description: Map boreal biomass or height using local RF and reproducible in-process RH-to-AGB coefficient draws
 algorithm_name: run_boreal_biomass_map
-algorithm_version: dev_v2.0
+algorithm_version: v3.3.0
 build_command: icesat2_boreal/dps/build_command_agb.sh
 disk_space: 80GB
 docker_container_url: mas.maap-project.org/root/maap-workspaces/custom_images/maap_base:v4.3.0
@@ -40,12 +40,8 @@ inputs:
     name: ecoregions_fn_url
     required: true
   - default: ''
-    description: world admin boundaries of counties shapefile
+    description: World administrative boundaries of countries with iso3_code
     name: countries_fn_url
-    required: true
-  - default: ''
-    description: tar file of rds biomass models
-    name: bio_models_tar_fn_url
     required: true
   positional:
   - default: ''
@@ -133,8 +129,8 @@ inputs:
     name: pred_vars
     required: true
   - default: ''
-    description: tar filename of biomass models, 22
-    name: bio_models_tar_fn
+    description: Broadleaf base OLS model URL or local RDS path (downloaded by R), 22
+    name: dbt_model_url
     required: true
   - default: ''
     description: sar file, 23
@@ -165,9 +161,21 @@ inputs:
     name: atl08_year_list
     required: true
   - default: ''
-    description: world admin boundaries of counties shapefile, 30
+    description: World administrative boundaries of countries with iso3_code, 30
     name: countries_fn
     required: true
+  - default: ''
+    description: Needleleaf base OLS model URL or local RDS path (downloaded by R), 31
+    name: ent_model_url
+    required: true
+  - default: ''
+    description: Fallback base OLS model URL or local RDS path (downloaded by R), 32
+    name: world_model_url
+    required: true
+  - default: '27183'
+    description: Shared coefficient seed; use the same value for every tile, 33
+    name: coefficient_seed
+    required: false
 
 queue: maap-dps-worker-32gb
 repository_url: https://github.com/aliz237/icesat2_boreal.git

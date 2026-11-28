@@ -1,15 +1,30 @@
 #!/bin/bash
 # this is intended for running DPS jobs
+set -eo pipefail
+
+# Positions follow dps/registered/run_boreal_biomass.yml. Model URLs are
+# positional inputs handled by R, not DPS-staged file inputs.
+if (( $# < 32 || $# > 33 )); then
+  echo "Expected 32 positional inputs plus optional coefficient_seed (33); use the v3.3.0 registration." >&2
+  exit 64
+fi
+DBT_MODEL_URL="${22}"
+ENT_MODEL_URL="${31}"
+WORLD_MODEL_URL="${32}"
+COEFFICIENT_SEED="${33:-27183}"
+if [[ -z "$DBT_MODEL_URL" || -z "$ENT_MODEL_URL" || -z "$WORLD_MODEL_URL" ]]; then
+  echo "dbt_model_url, ent_model_url and world_model_url must all be supplied." >&2
+  exit 64
+fi
 
 basedir=$( cd "$(dirname "$0")" ; pwd -P )
 libdir=$(dirname "$(dirname "${basedir}")")/lib
 
-mkdir output
-source activate boreal
-echo "basedir=${basedir}, bio_models=${22}, outdir=${OUTPUTDIR}, pwd=${PWD}, home=${HOME}"
-
 # This PWD is wherever the job is run (where the .sh is called from) 
 OUTPUTDIR="${PWD}/output"
+mkdir -p "$OUTPUTDIR"
+source activate boreal
+echo "basedir=${basedir}, outdir=${OUTPUTDIR}, coefficient_seed=${COEFFICIENT_SEED}"
 
 # required arguments
 args=(--in_tile_num "${7}")
@@ -25,14 +40,16 @@ command=(python "${libdir}/merge_neighbors_atl08.py" "${args[@]}")
 echo "${command[@]}"
 "${command[@]}"
 
-# echo $command
-# eval $command
-
-# Set the output merged CSV name to a var
-MERGED_ATL08_CSV=$(ls ${OUTPUTDIR}/*_merge_neighbors_*.csv | head -1)
-
-echo $MERGED_ATL08_CSV
-echo $ATL08_SAMPLE_CSV
+# Require the one merged CSV produced for this job instead of choosing an
+# arbitrary file if the merge produced none or the output folder is ambiguous.
+shopt -s nullglob
+merged_csvs=("${OUTPUTDIR}"/*_merge_neighbors_*.csv)
+if (( ${#merged_csvs[@]} != 1 )); then
+  echo "Expected exactly one merged ATL08 CSV, found ${#merged_csvs[@]} in ${OUTPUTDIR}." >&2
+  exit 1
+fi
+MERGED_ATL08_CSV="${merged_csvs[0]}"
+echo "$MERGED_ATL08_CSV"
 
 # required arguments
 args=(--atl08_path "${MERGED_ATL08_CSV}")
@@ -43,7 +60,10 @@ args+=(--lc_path "${4}")
 args+=(--boreal_vector_path "${17}") # should be optional
 args+=(--ecoregions_path "${18}") # should be optional
 args+=(--countries_path "${30}") # should be optional
-args+=(--biomass_models_path "${22}")
+args+=(--dbt_model_url "$DBT_MODEL_URL")
+args+=(--ent_model_url "$ENT_MODEL_URL")
+args+=(--world_model_url "$WORLD_MODEL_URL")
+args+=(--coefficient_seed "$COEFFICIENT_SEED")
 args+=(--year "${24}")
 
 # optional arguments
