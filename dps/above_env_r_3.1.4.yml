@@ -17,5 +17,7 @@ dependencies:
   - r-randomforest
   - r-terra
   - r-rockchalk
+  - r-mass
+  - r-paws
   - r-codetools
 
