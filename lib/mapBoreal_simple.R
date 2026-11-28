@@ -69,16 +69,17 @@ read_biomass_model_source <- function(source, role) {
                                   method='libcurl')
     if (status != 0L) stop('Failed to download ', role, ' model')
   } else if (startsWith(source, 's3://')) {
-    # s3fs is already in the boreal environment. Use its normal AWS credential
-    # chain, without adding an R dependency or implementing credential handling.
-    python <- Sys.which('python')
-    if (!nzchar(python)) stop('Reading S3 model URLs requires Python with s3fs')
+    # Follow MAAP's R S3 access pattern; paws handles temporary credentials.
+    if (!requireNamespace('paws', quietly=TRUE))
+      stop("S3 model URLs require the R package 'paws' in the runtime")
+    s3_path <- sub('^s3://', '', source)
+    bucket <- sub('/.*$', '', s3_path)
+    key <- substring(s3_path, nchar(bucket) + 2L)
+    if (!nzchar(bucket) || !nzchar(key)) stop('Expected s3://bucket/key for ', role)
     local_path <- tempfile(pattern=paste0('biomass_', role, '_'), fileext='.rds')
     on.exit(unlink(local_path), add=TRUE)
-    code <- paste('import sys, s3fs;',
-                  's3fs.S3FileSystem().get_file(sys.argv[1], sys.argv[2])')
-    status <- system2(python, c('-c', shQuote(code), shQuote(source), shQuote(local_path)))
-    if (status != 0L) stop('Failed to download ', role, ' model using Python/s3fs')
+    s3 <- paws::s3(region='us-west-2')
+    s3$download_file(Bucket=bucket, Key=key, Filename=local_path)
   } else {
     if (grepl('^[[:alpha:]][[:alnum:]+.-]*://', source))
       stop('Unsupported model URL scheme; use HTTPS, HTTP, S3 or a local RDS path')
