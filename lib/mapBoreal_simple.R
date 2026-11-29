@@ -413,15 +413,65 @@ set_output_file_names <- function(predict_var, tile_num, year){
   fn_suffix <- c('.tif', '_overall.csv', '_north.csv', '_boreal.csv', '_boreal_eco.csv',
                  '_by_lc.csv', '_by_slope.csv','_by_ecoregion.csv', '_by_country.csv',
                  '_model_stats.csv', '_ensemble_stats.csv', '_val.csv', '_train.parquet',
-                 '_biomass_models.csv')
+                 '_biomass_models.csv', '_run_metadata.json')
   names <- c('map', 'overall', 'north', 'boreal', 'boreal_eco',
              'by_lc', 'by_slope', 'by_ecoregion', 'by_country',
-             'model_stats', 'ensemble_stats', 'validation', 'training', 'biomass_models')
+             'model_stats', 'ensemble_stats', 'validation', 'training', 'biomass_models', 'run_metadata')
 
   output_file_names <- paste0(out_fn_stem, fn_suffix)
   names(output_file_names) <- names
 
   return(output_file_names)
+}
+
+# Record resolved arguments and actual sample pools for the DPS STAC writer.
+# This sidecar is also useful when mapBoreal is run outside DPS.
+write_run_metadata <- function(arguments, pred_vars, all_data, output_fns,
+                               tile_num, year, rng_at_start, biomass_models) {
+  source_names <- grep('(_path|_url)$', names(arguments), value=TRUE)
+  pool_summary <- function(data) {
+    if (is.null(data)) return(list(count=0L, years=list(), model_roles=list()))
+    list(count=nrow(data), years=as.list(table(as.character(data$y))),
+         model_roles=as.list(table(data$model_id)))
+  }
+  packages <- c('randomForest', 'terra', 'MASS', 'arrow', 'jsonlite')
+  software <- setNames(lapply(packages, function(package) {
+    as.character(utils::packageVersion(package))
+  }), packages)
+  model_details <- lapply(names(biomass_models$base_models), function(role) {
+    model <- biomass_models$base_models[[role]]
+    source <- biomass_models$sources[biomass_models$sources$role == role, ]
+    list(source=source$source, file_md5=source$file_md5,
+         formula=paste(deparse(formula(model)), collapse=' '),
+         coefficient_names=as.list(names(coef(model))),
+         original_coefficients=as.list(coef(model)),
+         covariance=unname(vcov(model)),
+         coefficient_draws=unname(biomass_models$coefficients[[role]]),
+         residual_variance=summary(model)$sigma^2,
+         correction_factor=mean(model$model[['sqrt(AGBD)']]^2) / mean(model$fitted.values^2))
+  })
+  names(model_details) <- names(biomass_models$base_models)
+  metadata <- list(
+    schema_version=1L,
+    tile_num=as.integer(tile_num), year=as.integer(year),
+    predict_var=arguments$predict_var,
+    parameters=arguments[setdiff(names(arguments), c(source_names, 'pred_vars'))],
+    requested_predictors=arguments$pred_vars,
+    predictors=as.list(pred_vars),
+    input_paths=arguments[source_names],
+    biomass_models=model_details,
+    samples=list(training=pool_summary(all_data$train_data),
+                 validation=pool_summary(all_data$val_data)),
+    training_asset_scope='Filtered label pool before train/validation split; not training-only',
+    uncertainty='Sample standard deviation across RF iterations, not a confidence interval or total prediction error',
+    outputs=as.list(setNames(basename(output_fns), names(output_fns))),
+    runtime=list(r_version=as.character(getRversion()), software=software,
+                 rng_at_start=rng_at_start,
+                 session_info=paste(capture.output(sessionInfo()), collapse='\n'))
+  )
+  jsonlite::write_json(metadata, output_fns[['run_metadata']],
+                       auto_unbox=TRUE, pretty=TRUE, null='null', na='null', digits=NA)
+  invisible(metadata)
 }
 
 get_model_stats <- function(model){
@@ -1142,6 +1192,11 @@ mapBoreal <- function(atl08_path,
                       coefficient_seed=27183L
                       )
 {
+  if (!requireNamespace('jsonlite', quietly=TRUE))
+    stop('Run metadata requires the R package jsonlite')
+  run_arguments <- mget(names(formals(mapBoreal)), envir=environment())
+  rng_at_start <- list(kind=as.list(RNGkind()),
+                       state=get0('.Random.seed', envir=.GlobalEnv, inherits=FALSE))
   if(!predict_var %in% c('AGB', 'Ht')){
     stop('predict_var must be one of AGB or Ht, case sensetive')
   }
@@ -1238,6 +1293,8 @@ mapBoreal <- function(atl08_path,
       print(stats)
     }
   }
+  write_run_metadata(run_arguments, pred_vars, all_data, output_fns,
+                     tile_num, year, rng_at_start, biomass_models)
 }
 
 option_list <- list(

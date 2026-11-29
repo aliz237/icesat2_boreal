@@ -8,6 +8,11 @@ dependencies:
   - fsspec
   - s3fs
   - pyarrow
+  - rasterio
+  - pystac>=1.12,<2
+  - rio-stac>=0.10,<0.13
+  - antimeridian>=0.4,<0.5
+  - jsonschema
   - r-base=4.3.*
   - r-optparse
   - r-arrow
@@ -17,6 +22,7 @@ dependencies:
   - r-randomforest
   - r-terra
   - r-rockchalk
+  - r-jsonlite
   - r-mass
   - r-paws
   - r-codetools
