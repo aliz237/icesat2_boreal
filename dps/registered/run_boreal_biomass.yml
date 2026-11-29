@@ -1,6 +1,6 @@
-algorithm_description: Map boreal biomass or height using local RF and reproducible in-process RH-to-AGB coefficient draws
+algorithm_description: Map boreal biomass or height using local RF and reproducible in-process RH-to-AGB coefficient draws and STAC output metadata
 algorithm_name: run_boreal_biomass_map
-algorithm_version: v3.3.0
+algorithm_version: v3.3.1
 build_command: icesat2_boreal/dps/build_command_agb.sh
 disk_space: 80GB
 docker_container_url: mas.maap-project.org/root/maap-workspaces/custom_images/maap_base:v4.3.0

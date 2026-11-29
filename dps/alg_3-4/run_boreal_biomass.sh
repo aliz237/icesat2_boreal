@@ -5,7 +5,7 @@ set -eo pipefail
 # Positions follow dps/registered/run_boreal_biomass.yml. Model URLs are
 # positional inputs handled by R, not DPS-staged file inputs.
 if (( $# < 32 || $# > 33 )); then
-  echo "Expected 32 positional inputs plus optional coefficient_seed (33); use the v3.3.0 registration." >&2
+  echo "Expected 32 positional inputs plus optional coefficient_seed (33); use the v3.3.x registration." >&2
   exit 64
 fi
 DBT_MODEL_URL="${22}"
@@ -87,3 +87,12 @@ args+=(--year "${24}")
 command=(Rscript "${libdir}/mapBoreal_simple.R" "${args[@]}")
 echo "${command[@]}"
 "${command[@]}"
+
+# Only catalog completed R outputs. DPS uploads this folder and ingests catalog.json.
+python "${libdir}/write_boreal_stac.py" \
+  --output-dir "$OUTPUTDIR" \
+  --tile-num "${7}" \
+  --atl08-year-list "${29}" \
+  --atl08-index "${1}" \
+  --tile-grid "${8}" \
+  --tile-field "${9}"
